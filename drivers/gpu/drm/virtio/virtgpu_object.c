@@ -33,6 +33,115 @@
 static int virtio_gpu_virglrenderer_workaround = 1;
 module_param_named(virglhack, virtio_gpu_virglrenderer_workaround, int, 0400);
 
+static bool virtio_gpu_uses_bounce_mmap(struct virtio_gpu_device *vgdev)
+{
+	return !virtio_has_dma_quirk(vgdev->vdev);
+}
+
+static dma_addr_t virtio_gpu_gh_find_dma_addr(struct drm_gem_shmem_object *shmem,
+					      pgoff_t page_offset)
+{
+	struct scatterlist *sg;
+	pgoff_t cur = 0;
+	int si;
+
+	for_each_sgtable_dma_sg(shmem->sgt, sg, si) {
+		pgoff_t pages_in_sg = sg_dma_len(sg) >> PAGE_SHIFT;
+
+		if (page_offset < cur + pages_in_sg)
+			return sg_dma_address(sg) +
+			       ((page_offset - cur) << PAGE_SHIFT);
+
+		cur += pages_in_sg;
+	}
+
+	return 0;
+}
+
+static vm_fault_t virtio_gpu_gh_fault(struct vm_fault *vmf)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct drm_gem_object *obj = vma->vm_private_data;
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct virtio_gpu_object *bo = gem_to_virtio_gpu_obj(obj);
+	struct virtio_gpu_device *vgdev = bo->base.base.dev->dev_private;
+	loff_t num_pages = obj->size >> PAGE_SHIFT;
+	pgoff_t page_offset;
+	dma_addr_t target_dma;
+	vm_fault_t ret;
+
+	page_offset = vmf->pgoff - vma->vm_pgoff;
+
+	dma_resv_lock(shmem->base.resv, NULL);
+
+	if (!virtio_gpu_uses_bounce_mmap(vgdev) ||
+	    page_offset >= num_pages ||
+	    drm_WARN_ON_ONCE(obj->dev, !shmem->pages) ||
+	    drm_WARN_ON_ONCE(obj->dev, !shmem->sgt) ||
+	    shmem->madv < 0) {
+		ret = VM_FAULT_SIGBUS;
+		goto out_unlock;
+	}
+
+	target_dma = virtio_gpu_gh_find_dma_addr(shmem, page_offset);
+	if (!target_dma) {
+		ret = VM_FAULT_SIGBUS;
+		goto out_unlock;
+	}
+
+	ret = vmf_insert_pfn(vma, vmf->address, PFN_DOWN(target_dma));
+
+out_unlock:
+	dma_resv_unlock(shmem->base.resv);
+
+	return ret;
+}
+
+static void virtio_gpu_gh_vm_open(struct vm_area_struct *vma)
+{
+	struct drm_gem_object *obj = vma->vm_private_data;
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+
+	drm_WARN_ON(obj->dev, drm_gem_is_imported(obj));
+
+	dma_resv_lock(shmem->base.resv, NULL);
+	drm_WARN_ON_ONCE(obj->dev,
+			 !refcount_inc_not_zero(&shmem->pages_use_count));
+	dma_resv_unlock(shmem->base.resv);
+
+	drm_gem_vm_open(vma);
+}
+
+static void virtio_gpu_gh_vm_close(struct vm_area_struct *vma)
+{
+	struct drm_gem_object *obj = vma->vm_private_data;
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+
+	dma_resv_lock(shmem->base.resv, NULL);
+	drm_gem_shmem_put_pages_locked(shmem);
+	dma_resv_unlock(shmem->base.resv);
+
+	drm_gem_vm_close(vma);
+}
+
+static const struct vm_operations_struct virtio_gpu_gh_vm_ops = {
+	.fault = virtio_gpu_gh_fault,
+	.open = virtio_gpu_gh_vm_open,
+	.close = virtio_gpu_gh_vm_close,
+};
+
+static int virtio_gpu_gh_mmap(struct drm_gem_object *obj,
+			      struct vm_area_struct *vma)
+{
+	struct virtio_gpu_object *bo = gem_to_virtio_gpu_obj(obj);
+	struct virtio_gpu_device *vgdev = bo->base.base.dev->dev_private;
+
+	if (!virtio_gpu_uses_bounce_mmap(vgdev))
+		vma->vm_ops = &drm_gem_shmem_vm_ops;
+
+	return drm_gem_shmem_object_mmap(obj, vma);
+}
+
 int virtio_gpu_resource_id_get(struct virtio_gpu_device *vgdev, uint32_t *resid)
 {
 	if (virtio_gpu_virglrenderer_workaround) {
@@ -134,8 +243,8 @@ static const struct drm_gem_object_funcs virtio_gpu_shmem_funcs = {
 	.get_sg_table = drm_gem_shmem_object_get_sg_table,
 	.vmap = drm_gem_shmem_object_vmap,
 	.vunmap = drm_gem_shmem_object_vunmap,
-	.mmap = drm_gem_shmem_object_mmap,
-	.vm_ops = &drm_gem_shmem_vm_ops,
+	.mmap = virtio_gpu_gh_mmap,
+	.vm_ops = &virtio_gpu_gh_vm_ops,
 };
 
 bool virtio_gpu_is_shmem(struct virtio_gpu_object *bo)
