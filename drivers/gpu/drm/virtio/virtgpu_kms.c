@@ -172,10 +172,15 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_RESOURCE_UUID))
 		vgdev->has_resource_assign_uuid = true;
 
-	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_RESOURCE_BLOB))
-		vgdev->has_resource_blob = true;
+	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_RESOURCE_BLOB)) {
+		if (virtio_has_dma_quirk(vgdev->vdev))
+			vgdev->has_resource_blob = true;
+		/* Skip blob on restricted DMA (Gunyah LEND) — shmem bounce
+		 * buffer mmap is the only working path. */
+	}
 
-	if (virtio_get_shm_region(vgdev->vdev, &vgdev->host_visible_region,
+	if (vgdev->has_resource_blob &&
+	    virtio_get_shm_region(vgdev->vdev, &vgdev->host_visible_region,
 				  VIRTIO_GPU_SHM_ID_HOST_VISIBLE)) {
 		if (!devm_request_mem_region(&vgdev->vdev->dev,
 					     vgdev->host_visible_region.addr,
