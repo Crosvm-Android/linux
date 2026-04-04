@@ -25,6 +25,7 @@
 
 #include <linux/dma-mapping.h>
 #include <linux/moduleparam.h>
+#include <linux/swiotlb.h>
 
 #include <drm/drm_print.h>
 
@@ -32,6 +33,11 @@
 
 static int virtio_gpu_virglrenderer_workaround = 1;
 module_param_named(virglhack, virtio_gpu_virglrenderer_workaround, int, 0400);
+
+bool dma_coherent_backing = true;
+module_param(dma_coherent_backing, bool, 0444);
+MODULE_PARM_DESC(dma_coherent_backing,
+	"Allocate resource backing from DMA coherent pool (for Gunyah pVMs)");
 
 static bool virtio_gpu_uses_bounce_mmap(struct virtio_gpu_device *vgdev)
 {
@@ -130,11 +136,34 @@ static const struct vm_operations_struct virtio_gpu_gh_vm_ops = {
 	.close = virtio_gpu_gh_vm_close,
 };
 
+/*
+ * DMA backing uses remap_pfn_range — pages are not managed by shmem,
+ * so vm_open/vm_close must not touch shmem pages_use_count.
+ */
+static const struct vm_operations_struct virtio_gpu_dma_vm_ops = {
+	.open = drm_gem_vm_open,
+	.close = drm_gem_vm_close,
+};
+
 static int virtio_gpu_gh_mmap(struct drm_gem_object *obj,
 			      struct vm_area_struct *vma)
 {
 	struct virtio_gpu_object *bo = gem_to_virtio_gpu_obj(obj);
 	struct virtio_gpu_device *vgdev = bo->base.base.dev->dev_private;
+
+	if (bo->use_dma_backing) {
+		unsigned long pfn = PHYS_PFN(bo->dma_handle);
+		int ret;
+
+		vma->vm_ops = &virtio_gpu_dma_vm_ops;
+		vm_flags_set(vma, VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+		ret = remap_pfn_range(vma, vma->vm_start, pfn,
+				       vma->vm_end - vma->vm_start,
+				       vma->vm_page_prot);
+		DRM_INFO("dma_backing mmap: pfn=0x%lx vm_start=0x%lx size=0x%lx ret=%d\n",
+			 pfn, vma->vm_start, vma->vm_end - vma->vm_start, ret);
+		return ret;
+	}
 
 	if (!virtio_gpu_uses_bounce_mmap(vgdev))
 		vma->vm_ops = &drm_gem_shmem_vm_ops;
@@ -178,6 +207,13 @@ void virtio_gpu_cleanup_object(struct virtio_gpu_object *bo)
 
 	virtio_gpu_resource_id_put(vgdev, bo->hw_res_handle);
 	if (virtio_gpu_is_shmem(bo)) {
+		if (bo->use_dma_backing) {
+			struct device *dma_dev = vgdev->vdev->dev.parent;
+
+			swiotlb_free(dma_dev,
+				     virt_to_page(bo->dma_vaddr),
+				     PAGE_ALIGN(bo->base.base.size));
+		}
 		drm_gem_shmem_free(&bo->base);
 	} else if (virtio_gpu_is_vram(bo)) {
 		struct virtio_gpu_object_vram *vram = to_virtio_gpu_vram(bo);
@@ -267,8 +303,22 @@ struct drm_gem_object *virtio_gpu_create_object(struct drm_device *dev,
 	return &dshmem->base;
 }
 
+/*
+ * Blob pool is not needed — we allocate directly from swiotlb via
+ * swiotlb_alloc() at blob creation time.
+ */
+int virtio_gpu_blob_pool_init(struct virtio_gpu_device *vgdev)
+{
+	return 0;
+}
+
+void virtio_gpu_blob_pool_fini(struct virtio_gpu_device *vgdev)
+{
+}
+
 static int virtio_gpu_object_shmem_init(struct virtio_gpu_device *vgdev,
 					struct virtio_gpu_object *bo,
+					struct virtio_gpu_object_params *params,
 					struct virtio_gpu_mem_entry **ents,
 					unsigned int *nents)
 {
@@ -276,6 +326,54 @@ static int virtio_gpu_object_shmem_init(struct virtio_gpu_device *vgdev,
 	struct scatterlist *sg;
 	struct sg_table *pages;
 	int si;
+
+	if (use_dma_api && dma_coherent_backing && params->blob) {
+		struct device *dma_dev = vgdev->vdev->dev.parent;
+		size_t size = PAGE_ALIGN(bo->base.base.size);
+		struct page *page;
+		phys_addr_t phys;
+
+		/*
+		 * Allocate contiguous pages from the device's restricted-DMA
+		 * (swiotlb) pool.  This guarantees the physical address is in
+		 * the SHARE region, host-accessible, and contiguous.
+		 */
+		page = swiotlb_alloc(dma_dev, size);
+		if (!page) {
+			DRM_ERROR("swiotlb_alloc(%zu) failed for blob\n", size);
+			return -ENOMEM;
+		}
+
+		phys = page_to_phys(page);
+		bo->dma_vaddr = page_address(page);
+		bo->dma_handle = phys;
+		bo->use_dma_backing = true;
+
+		DRM_INFO("dma_coherent_backing: swiotlb phys=0x%llx vaddr=%px size=%zu\n",
+			 (unsigned long long)phys, bo->dma_vaddr, size);
+
+		if (!bo->dma_vaddr) {
+			DRM_ERROR("page_address() returned NULL for swiotlb page\n");
+			swiotlb_free(dma_dev, page, size);
+			bo->use_dma_backing = false;
+			return -ENOMEM;
+		}
+
+		memset(bo->dma_vaddr, 0, size);
+
+		*nents = 1;
+		*ents = kvmalloc_objs(struct virtio_gpu_mem_entry, 1);
+		if (!(*ents)) {
+			swiotlb_free(dma_dev, page, size);
+			bo->use_dma_backing = false;
+			return -ENOMEM;
+		}
+
+		(*ents)[0].addr = cpu_to_le64(phys);
+		(*ents)[0].length = cpu_to_le32(size);
+		(*ents)[0].padding = 0;
+		return 0;
+	}
 
 	pages = drm_gem_shmem_get_pages_sgt(&bo->base);
 	if (IS_ERR(pages))
@@ -335,7 +433,7 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
 
 	bo->dumb = params->dumb;
 
-	ret = virtio_gpu_object_shmem_init(vgdev, bo, &ents, &nents);
+	ret = virtio_gpu_object_shmem_init(vgdev, bo, params, &ents, &nents);
 	if (ret != 0)
 		goto err_put_id;
 

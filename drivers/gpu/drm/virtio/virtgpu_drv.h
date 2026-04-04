@@ -98,6 +98,11 @@ struct virtio_gpu_object {
 
 	int uuid_state;
 	uuid_t uuid;
+
+	/* DMA coherent backing for Gunyah restricted-DMA */
+	void *dma_vaddr;
+	dma_addr_t dma_handle;
+	bool use_dma_backing;
 };
 #define gem_to_virtio_gpu_obj(gobj) \
 	container_of((gobj), struct virtio_gpu_object, base.base)
@@ -466,6 +471,7 @@ void virtio_gpu_fence_event_process(struct virtio_gpu_device *vdev,
 				    u64 fence_id);
 
 /* virtgpu_object.c */
+extern bool dma_coherent_backing;
 void virtio_gpu_cleanup_object(struct virtio_gpu_object *bo);
 struct drm_gem_object *virtio_gpu_create_object(struct drm_device *dev,
 						size_t size);
@@ -475,6 +481,9 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
 			     struct virtio_gpu_fence *fence);
 
 bool virtio_gpu_is_shmem(struct virtio_gpu_object *bo);
+
+int virtio_gpu_blob_pool_init(struct virtio_gpu_device *vgdev);
+void virtio_gpu_blob_pool_fini(struct virtio_gpu_device *vgdev);
 
 int virtio_gpu_resource_id_get(struct virtio_gpu_device *vgdev,
 			       uint32_t *resid);

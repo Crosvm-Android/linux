@@ -511,6 +511,17 @@ static int virtio_gpu_resource_create_blob_ioctl(struct drm_device *dev,
 			&guest_blob, &host3d_blob))
 		return -EINVAL;
 
+	/*
+	 * On Gunyah pVMs with restricted-DMA, force HOST3D blobs to go
+	 * through the shmem/DMA-coherent path (HOST3D_GUEST) instead of
+	 * the VRAM/MAP_BLOB path, because Gunyah cannot remove memory
+	 * regions after VM start.
+	 */
+	if (dma_coherent_backing && !guest_blob && host3d_blob) {
+		guest_blob = true;
+		params.blob_mem = VIRTGPU_BLOB_MEM_HOST3D_GUEST;
+	}
+
 	if (vgdev->has_virgl_3d)
 		virtio_gpu_create_context(dev, file);
 

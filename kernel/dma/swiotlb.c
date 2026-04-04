@@ -1789,6 +1789,7 @@ struct page *swiotlb_alloc(struct device *dev, size_t size)
 
 	return pfn_to_page(PFN_DOWN(tlb_addr));
 }
+EXPORT_SYMBOL(swiotlb_alloc);
 
 bool swiotlb_free(struct device *dev, struct page *page, size_t size)
 {
@@ -1803,6 +1804,7 @@ bool swiotlb_free(struct device *dev, struct page *page, size_t size)
 
 	return true;
 }
+EXPORT_SYMBOL(swiotlb_free);
 
 static int rmem_swiotlb_device_init(struct reserved_mem *rmem,
 				    struct device *dev)
