@@ -54,6 +54,9 @@ static void convert_to_hw_box(struct virtio_gpu_box *dst,
 	dst->d = cpu_to_le32(src->d);
 }
 
+static bool virtio_gpu_needs_dumb_transfer_sync(struct virtio_gpu_device *vgdev,
+						struct virtio_gpu_object *bo);
+
 void virtio_gpu_ctrl_ack(struct virtqueue *vq)
 {
 	struct drm_device *dev = vq->vdev->priv;
@@ -725,6 +728,9 @@ int virtio_gpu_panic_cmd_transfer_to_host_2d(struct virtio_gpu_device *vgdev,
 	struct virtio_gpu_transfer_to_host_2d *cmd_p;
 	struct virtio_gpu_vbuffer *vbuf;
 
+	if (virtio_gpu_needs_dumb_transfer_sync(vgdev, bo))
+		dma_sync_sgtable_for_device(vgdev->vdev->dev.parent,
+					    bo->base.sgt, DMA_TO_DEVICE);
 
 	cmd_p = virtio_gpu_panic_alloc_cmd_resp(vgdev, &vbuf, sizeof(*cmd_p));
 	memset(cmd_p, 0, sizeof(*cmd_p));
@@ -752,6 +758,9 @@ void virtio_gpu_cmd_transfer_to_host_2d(struct virtio_gpu_device *vgdev,
 	struct virtio_gpu_transfer_to_host_2d *cmd_p;
 	struct virtio_gpu_vbuffer *vbuf;
 
+	if (virtio_gpu_needs_dumb_transfer_sync(vgdev, bo))
+		dma_sync_sgtable_for_device(vgdev->vdev->dev.parent,
+					    bo->base.sgt, DMA_TO_DEVICE);
 
 	cmd_p = virtio_gpu_alloc_cmd(vgdev, &vbuf, sizeof(*cmd_p));
 	memset(cmd_p, 0, sizeof(*cmd_p));
@@ -806,6 +815,14 @@ virtio_gpu_cmd_resource_detach_backing(struct virtio_gpu_device *vgdev,
 	cmd_p->resource_id = cpu_to_le32(resource_id);
 
 	virtio_gpu_queue_fenced_ctrl_buffer(vgdev, vbuf, fence);
+}
+
+static bool virtio_gpu_needs_dumb_transfer_sync(struct virtio_gpu_device *vgdev,
+						struct virtio_gpu_object *bo)
+{
+	bool use_dma_api = !virtio_has_dma_quirk(vgdev->vdev);
+
+	return use_dma_api && virtio_gpu_is_shmem(bo) && bo->dumb;
 }
 
 static void virtio_gpu_cmd_get_display_info_cb(struct virtio_gpu_device *vgdev,

@@ -283,9 +283,32 @@ static const struct drm_gem_object_funcs virtio_gpu_shmem_funcs = {
 	.vm_ops = &virtio_gpu_gh_vm_ops,
 };
 
+/*
+ * Dumb/fbdev buffers must keep the standard shmem mapping semantics because
+ * fbdev helpers update them through the shmem vmap/pages path rather than the
+ * custom Gunyah bounce-mmap path used by virgl/blob userspace resources.
+ */
+static const struct drm_gem_object_funcs virtio_gpu_dumb_shmem_funcs = {
+	.free = virtio_gpu_free_object,
+	.open = virtio_gpu_gem_object_open,
+	.close = virtio_gpu_gem_object_close,
+	.print_info = drm_gem_shmem_object_print_info,
+	.export = virtgpu_gem_prime_export,
+	.pin = drm_gem_shmem_object_pin,
+	.unpin = drm_gem_shmem_object_unpin,
+	.get_sg_table = drm_gem_shmem_object_get_sg_table,
+	.vmap = drm_gem_shmem_object_vmap,
+	.vunmap = drm_gem_shmem_object_vunmap,
+	.mmap = drm_gem_shmem_object_mmap,
+	.vm_ops = &drm_gem_shmem_vm_ops,
+};
+
 bool virtio_gpu_is_shmem(struct virtio_gpu_object *bo)
 {
-	return bo->base.base.funcs == &virtio_gpu_shmem_funcs;
+	const struct drm_gem_object_funcs *funcs = bo->base.base.funcs;
+
+	return funcs == &virtio_gpu_shmem_funcs ||
+	       funcs == &virtio_gpu_dumb_shmem_funcs;
 }
 
 struct drm_gem_object *virtio_gpu_create_object(struct drm_device *dev,
@@ -432,6 +455,8 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
 		goto err_free_gem;
 
 	bo->dumb = params->dumb;
+	shmem_obj->base.funcs = bo->dumb ? &virtio_gpu_dumb_shmem_funcs :
+					  &virtio_gpu_shmem_funcs;
 
 	ret = virtio_gpu_object_shmem_init(vgdev, bo, params, &ents, &nents);
 	if (ret != 0)
