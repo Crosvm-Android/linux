@@ -10,3 +10,5 @@ obj-y				+= vboxguest/
 obj-$(CONFIG_NITRO_ENCLAVES)	+= nitro_enclaves/
 obj-$(CONFIG_ACRN_HSM)		+= acrn/
 obj-y				+= coco/
+obj-$(CONFIG_GUNYAH_RM_PROBE)	+= gh_probe.o
+obj-$(CONFIG_GUNYAH_GUEST)	+= gunyah_guest.o

@@ -49,4 +49,25 @@ source "drivers/virt/acrn/Kconfig"
 
 endif
 
+config GUNYAH_RM_PROBE
+	bool "Gunyah Resource Manager round-trip probe (GET_VMID)"
+	depends on ARM64 && OF
+	default y
+	help
+	  One-shot late_initcall that issues a GET_VMID RM RPC over the
+	  RM message queue (capids read from the "gunyah-resource-manager"
+	  DT node) to validate that this guest can talk to the Gunyah
+	  Resource Manager. Prints a GUNYAH-PROBE: line to dmesg. Disable
+	  once the result is known.
+
+config GUNYAH_GUEST
+	bool "Gunyah guest-side memparcel accept client"
+	depends on ARM64 && OF
+	default y
+	help
+	  Minimal Gunyah Resource Manager client letting this guest ACCEPT a
+	  memparcel the host SHARE'd to it at runtime, mapping it into the
+	  guest's own stage-2. Used by virtio-gpu to map host-visible blobs
+	  (a protected guest cannot receive a host-pushed runtime mapping).
+
 source "drivers/virt/coco/Kconfig"

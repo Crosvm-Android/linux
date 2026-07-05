@@ -1374,6 +1374,8 @@ static void virtio_gpu_cmd_resource_map_cb(struct virtio_gpu_device *vgdev,
 
 	if (resp_type == VIRTIO_GPU_RESP_OK_MAP_INFO) {
 		vram->map_info = resp->map_info;
+		/* Gunyah: handle to accept later (in the sleepable mmap path, not here). */
+		vram->gunyah_handle = le32_to_cpu(resp->gunyah_handle);
 		vram->map_state = STATE_OK;
 	} else {
 		vram->map_state = STATE_ERR;

@@ -110,6 +110,9 @@ struct virtio_gpu_object_vram {
 	struct virtio_gpu_object base;
 	uint32_t map_state;
 	uint32_t map_info;
+	/* Gunyah: memparcel handle the guest must accept to map this blob (0 = n/a). */
+	uint32_t gunyah_handle;
+	bool gunyah_accepted;
 	struct drm_mm_node vram_node;
 };
 
@@ -259,6 +262,9 @@ struct virtio_gpu_device {
 	bool has_context_init;
 	struct virtio_shm_region host_visible_region;
 	struct drm_mm host_visible_mm;
+	/* Gunyah: permanent guard so no blob is shared at the BAR base gpa,
+	 * which the RM rejects (mem_share EINVAL at offset 0). */
+	struct drm_mm_node host_visible_guard;
 
 	struct work_struct config_changed_work;
 

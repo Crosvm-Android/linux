@@ -193,6 +193,22 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 		drm_mm_init(&vgdev->host_visible_mm,
 			    (unsigned long)vgdev->host_visible_region.addr,
 			    (unsigned long)vgdev->host_visible_region.len);
+
+		/*
+		 * Gunyah: the host RM rejects mem_share for a blob landing exactly
+		 * at the host-visible BAR base (gpa == host_visible_region.addr ->
+		 * mem_share EINVAL, seen as repeated RESOURCE_MAP_BLOB failures and
+		 * "Failed to create virtgpu AddressSpaceStream"). Permanently reserve
+		 * the first 2MiB so drm_mm never allocates that gpa to any blob.
+		 */
+		memset(&vgdev->host_visible_guard, 0,
+		       sizeof(vgdev->host_visible_guard));
+		vgdev->host_visible_guard.start =
+			(unsigned long)vgdev->host_visible_region.addr;
+		vgdev->host_visible_guard.size = 0x200000;
+		if (drm_mm_reserve_node(&vgdev->host_visible_mm,
+					&vgdev->host_visible_guard))
+			DRM_ERROR("Could not reserve host-visible BAR-base guard\n");
 	}
 
 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_CONTEXT_INIT))
@@ -301,8 +317,11 @@ void virtio_gpu_release(struct drm_device *dev)
 	virtio_gpu_free_vbufs(vgdev);
 	virtio_gpu_cleanup_cap_cache(vgdev);
 
-	if (vgdev->has_host_visible)
+	if (vgdev->has_host_visible) {
+		if (drm_mm_node_allocated(&vgdev->host_visible_guard))
+			drm_mm_remove_node(&vgdev->host_visible_guard);
 		drm_mm_takedown(&vgdev->host_visible_mm);
+	}
 }
 
 int virtio_gpu_driver_open(struct drm_device *dev, struct drm_file *file)
