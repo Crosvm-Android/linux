@@ -66,7 +66,7 @@ static int virtio_gpu_vram_mmap(struct drm_gem_object *obj,
 	 * protected guest's stage-2. Accept the memparcel here (sleepable context)
 	 * so the IPA at vram_node.start becomes accessible before io_remap.
 	 */
-	if (vram->gunyah_handle && !vram->gunyah_accepted) {
+	if (gunyah_guest_available() && vram->gunyah_handle && !vram->gunyah_accepted) {
 		ret = gunyah_guest_mem_accept(vram->gunyah_handle,
 					      vram->vram_node.start,
 					      vram->vram_node.size);
