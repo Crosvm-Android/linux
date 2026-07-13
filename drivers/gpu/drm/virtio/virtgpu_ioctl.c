@@ -515,7 +515,10 @@ static int virtio_gpu_resource_create_blob_ioctl(struct drm_device *dev,
 		return -EINVAL;
 	}
 
-	pr_err("VGBLOB-DBG: enter mem=%u flags=0x%x size=%llu cmd_size=%u guest=%d host3d=%d\n",
+	/* Per-blob-create entry trace: demoted from pr_err to pr_debug -- this fired unconditionally on
+	 * every host-visible blob allocation (hundreds per desktop session) and dominated guest dmesg.
+	 * The FAILED paths below stay at pr_err since they only fire on real errors. */
+	pr_debug("VGBLOB-DBG: enter mem=%u flags=0x%x size=%llu cmd_size=%u guest=%d host3d=%d\n",
 	       rc_blob->blob_mem, rc_blob->blob_flags,
 	       (unsigned long long)rc_blob->size, rc_blob->cmd_size,
 	       guest_blob, host3d_blob);
