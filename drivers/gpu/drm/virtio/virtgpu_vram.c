@@ -4,6 +4,8 @@
 #include <linux/dma-mapping.h>
 #include <linux/gunyah_guest.h>
 
+#define VIRTIO_GPU_ARENA_SENTINEL 0xfffffffffffff000ULL
+
 static void virtio_gpu_vram_free(struct drm_gem_object *obj)
 {
 	struct virtio_gpu_object *bo = gem_to_virtio_gpu_obj(obj);
@@ -26,8 +28,18 @@ static void virtio_gpu_vram_free(struct drm_gem_object *obj)
 		 * Releasing first closes that race.
 		 */
 		if (vram->gunyah_accepted) {
-			gunyah_guest_mem_release(vram->gunyah_handle);
+			int rel = gunyah_guest_mem_release(vram->gunyah_handle);
+
+			pr_err("VGBLOB-REL: handle=0x%x gpa=0x%llx size=0x%llx ret=%d%s\n",
+				vram->gunyah_handle,
+				(unsigned long long)vram->vram_node.start,
+				(unsigned long long)vram->vram_node.size,
+				rel, rel ? "  <== RELEASE FAILED (orphan stage-2!)" : "");
 			vram->gunyah_accepted = false;
+		} else if (vram->gunyah_handle) {
+			pr_err("VGBLOB-REL: handle=0x%x gpa=0x%llx NEVER-ACCEPTED (host shared, guest never accept -> no release)\n",
+				vram->gunyah_handle,
+				(unsigned long long)vram->vram_node.start);
 		}
 
 		if (unmap)
@@ -76,6 +88,9 @@ static int virtio_gpu_vram_mmap(struct drm_gem_object *obj,
 			return ret;
 		}
 		vram->gunyah_accepted = true;
+		pr_err("VGBLOB-ACCEPT: handle=0x%x gpa=0x%llx size=0x%llx OK\n",
+			vram->gunyah_handle, (u64)vram->vram_node.start,
+			(u64)vram->vram_node.size);
 	}
 
 	vma->vm_pgoff -= drm_vma_node_start(&obj->vma_node);
@@ -184,13 +199,22 @@ static int virtio_gpu_vram_map(struct virtio_gpu_object *bo)
 	if (!vgdev->has_host_visible)
 		return -EINVAL;
 
-	spin_lock(&vgdev->host_visible_lock);
-	ret = drm_mm_insert_node(&vgdev->host_visible_mm, &vram->vram_node,
-				 bo->base.base.size);
-	spin_unlock(&vgdev->host_visible_lock);
+	if (vgdev->has_host_visible_arena) {
+		/* The host is the only arena allocator. The response callback reserves the
+		 * returned range in host_visible_mm after validating it. */
+		memset(&vram->vram_node, 0, sizeof(vram->vram_node));
+		vram->vram_node.size = bo->base.base.size;
+		offset = VIRTIO_GPU_ARENA_SENTINEL;
+	} else {
+		spin_lock(&vgdev->host_visible_lock);
+		ret = drm_mm_insert_node(&vgdev->host_visible_mm, &vram->vram_node,
+					 bo->base.base.size);
+		spin_unlock(&vgdev->host_visible_lock);
 
-	if (ret)
-		return ret;
+		if (ret)
+			return ret;
+		offset = vram->vram_node.start - vgdev->host_visible_region.addr;
+	}
 
 	objs = virtio_gpu_array_alloc(1);
 	if (!objs) {
@@ -199,9 +223,6 @@ static int virtio_gpu_vram_map(struct virtio_gpu_object *bo)
 	}
 
 	virtio_gpu_array_add_obj(objs, &bo->base.base);
-	/*TODO: Add an error checking helper function in drm_mm.h */
-	offset = vram->vram_node.start - vgdev->host_visible_region.addr;
-
 	ret = virtio_gpu_cmd_map(vgdev, objs, offset);
 	if (ret) {
 		virtio_gpu_array_put_free(objs);
@@ -212,7 +233,8 @@ static int virtio_gpu_vram_map(struct virtio_gpu_object *bo)
 
 err_remove_node:
 	spin_lock(&vgdev->host_visible_lock);
-	drm_mm_remove_node(&vram->vram_node);
+	if (drm_mm_node_allocated(&vram->vram_node))
+		drm_mm_remove_node(&vram->vram_node);
 	spin_unlock(&vgdev->host_visible_lock);
 	return ret;
 }

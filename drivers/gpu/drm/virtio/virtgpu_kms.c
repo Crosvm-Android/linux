@@ -26,6 +26,8 @@
 #include <linux/virtio.h>
 #include <linux/virtio_config.h>
 #include <linux/virtio_ring.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
 
 #include <drm/drm_file.h>
 #include <drm/drm_managed.h>
@@ -177,6 +179,9 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 
 	if (virtio_get_shm_region(vgdev->vdev, &vgdev->host_visible_region,
 				  VIRTIO_GPU_SHM_ID_HOST_VISIBLE)) {
+		struct device_node *reserved, *np = NULL;
+		struct resource arena_res;
+
 		if (!devm_request_mem_region(&vgdev->vdev->dev,
 					     vgdev->host_visible_region.addr,
 					     vgdev->host_visible_region.len,
@@ -194,6 +199,25 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 			    (unsigned long)vgdev->host_visible_region.addr,
 			    (unsigned long)vgdev->host_visible_region.len);
 
+		reserved = of_find_node_by_path("/reserved-memory");
+		if (reserved) {
+			for_each_child_of_node(reserved, np) {
+				if (!of_node_name_eq(np, "gpu_blob_reserved"))
+					continue;
+				if (of_address_to_resource(np, 0, &arena_res))
+					continue;
+				if (arena_res.start == vgdev->host_visible_region.addr &&
+				    resource_size(&arena_res) == vgdev->host_visible_region.len) {
+					vgdev->has_host_visible_arena = true;
+					break;
+				}
+			}
+			of_node_put(np);
+			of_node_put(reserved);
+		}
+		if (vgdev->has_host_visible_arena)
+			DRM_INFO("Host-visible pre-shared arena enabled\n");
+
 		/*
 		 * Gunyah: the host RM rejects mem_share for a blob landing exactly
 		 * at the host-visible BAR base (gpa == host_visible_region.addr ->
@@ -201,14 +225,16 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 		 * "Failed to create virtgpu AddressSpaceStream"). Permanently reserve
 		 * the first 2MiB so drm_mm never allocates that gpa to any blob.
 		 */
-		memset(&vgdev->host_visible_guard, 0,
-		       sizeof(vgdev->host_visible_guard));
-		vgdev->host_visible_guard.start =
-			(unsigned long)vgdev->host_visible_region.addr;
-		vgdev->host_visible_guard.size = 0x200000;
-		if (drm_mm_reserve_node(&vgdev->host_visible_mm,
-					&vgdev->host_visible_guard))
-			DRM_ERROR("Could not reserve host-visible BAR-base guard\n");
+		if (!vgdev->has_host_visible_arena) {
+			memset(&vgdev->host_visible_guard, 0,
+			       sizeof(vgdev->host_visible_guard));
+			vgdev->host_visible_guard.start =
+				(unsigned long)vgdev->host_visible_region.addr;
+			vgdev->host_visible_guard.size = 0x200000;
+			if (drm_mm_reserve_node(&vgdev->host_visible_mm,
+						&vgdev->host_visible_guard))
+				DRM_ERROR("Could not reserve host-visible BAR-base guard\n");
+		}
 	}
 
 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_CONTEXT_INIT))

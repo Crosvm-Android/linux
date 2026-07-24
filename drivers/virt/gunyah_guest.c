@@ -19,10 +19,12 @@
 #include <linux/export.h>
 #include <linux/gunyah_guest.h>
 #include <linux/init.h>
+#include <linux/ioport.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/types.h>
 #include <linux/unaligned.h>
 
@@ -234,3 +236,56 @@ static int __init gunyah_guest_init(void)
 	return 0;
 }
 core_initcall(gunyah_guest_init);
+
+/*
+ * Pre-shared blob arena vs PCI window collision quirk.
+ *
+ * The host places the boot-blessed blob arena at the virtio-gpu host-visible
+ * BAR address, which by construction lies inside the PCI host bridge's MMIO
+ * aperture. Its DT description makes the arena range enter the guest's iomem
+ * tree twice on the way to a collision:
+ *   1. the RM injects a /memory node for the accepted shm parcel, so the range
+ *      lands in memblock.memory;
+ *   2. crosvm's gpu_blob_reserved no-map node marks it nomap (required: it
+ *      keeps the range out of the linear map and off the page allocator);
+ *   3. arm64 request_standard_resources() then inserts a "reserved" iomem
+ *      resource for every nomap memblock region.
+ * pci-host-generic later fails to request the whole MMIO window because that
+ * "reserved" resource overlaps it -> every PCI device (virtio-blk/gpu/net)
+ * vanishes -> VFS panic.
+ *
+ * The "reserved" resource is pure bookkeeping for a range the guest reaches
+ * via the BAR, so drop it before PCI probes. arch_initcall_sync runs after
+ * request_standard_resources (setup_arch) and after arch_initcall, but before
+ * the PCI host controller's device_initcall probe.
+ */
+static int __init gunyah_guest_release_arena_resource(void)
+{
+	struct device_node *reserved, *np;
+	struct resource arena;
+	struct resource *res;
+
+	reserved = of_find_node_by_path("/reserved-memory");
+	if (!reserved)
+		return 0;
+
+	for_each_child_of_node(reserved, np) {
+		if (!of_node_name_eq(np, "gpu_blob_reserved"))
+			continue;
+		if (of_address_to_resource(np, 0, &arena))
+			continue;
+
+		for (res = iomem_resource.child; res; res = res->sibling) {
+			if (res->start == arena.start && res->end == arena.end &&
+			    strcmp(res->name, "reserved") == 0) {
+				pr_info("releasing arena iomem reservation [%pa-%pa] for PCI window\n",
+					&arena.start, &arena.end);
+				release_resource(res);
+				break;
+			}
+		}
+	}
+	of_node_put(reserved);
+	return 0;
+}
+arch_initcall_sync(gunyah_guest_release_arena_resource);

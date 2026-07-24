@@ -1369,19 +1369,56 @@ static void virtio_gpu_cmd_resource_map_cb(struct virtio_gpu_device *vgdev,
 		(struct virtio_gpu_resp_map_info *)vbuf->resp_buf;
 	struct virtio_gpu_object_vram *vram = to_virtio_gpu_vram(bo);
 	uint32_t resp_type = le32_to_cpu(resp->hdr.type);
+	bool undo_arena_map = false;
 
 	spin_lock(&vgdev->host_visible_lock);
 
 	if (resp_type == VIRTIO_GPU_RESP_OK_MAP_INFO) {
-		vram->map_info = resp->map_info;
+		vram->map_info = le32_to_cpu(resp->map_info);
 		/* Gunyah: handle to accept later (in the sleepable mmap path, not here). */
 		vram->gunyah_handle = le32_to_cpu(resp->gunyah_handle);
-		vram->map_state = STATE_OK;
+		if (vgdev->has_host_visible_arena) {
+			u64 arena_offset = le64_to_cpu(resp->arena_offset);
+			u64 arena_end, blob_start, blob_end;
+
+			vram->arena_offset = arena_offset;
+			if (!IS_ALIGNED(arena_offset, PAGE_SIZE) ||
+			    check_add_overflow(vgdev->host_visible_region.addr,
+					       vgdev->host_visible_region.len, &arena_end) ||
+			    check_add_overflow(vgdev->host_visible_region.addr,
+					       arena_offset, &blob_start) ||
+			    check_add_overflow(blob_start,
+					       vram->vram_node.size, &blob_end) ||
+			    blob_end > arena_end) {
+				DRM_ERROR("Invalid/conflicting arena offset 0x%llx size 0x%llx\n",
+					  (unsigned long long)arena_offset,
+					  (unsigned long long)vram->vram_node.size);
+				vram->map_state = STATE_ERR;
+				undo_arena_map = true;
+			} else {
+				vram->vram_node.start = blob_start;
+				if (drm_mm_reserve_node(&vgdev->host_visible_mm,
+							&vram->vram_node)) {
+					DRM_ERROR("Arena offset 0x%llx conflicts with a live blob\n",
+						  (unsigned long long)arena_offset);
+					vram->map_state = STATE_ERR;
+					undo_arena_map = true;
+				} else {
+					vram->map_state = STATE_OK;
+				}
+			}
+		} else {
+			vram->map_state = STATE_OK;
+		}
 	} else {
 		vram->map_state = STATE_ERR;
 	}
 
 	spin_unlock(&vgdev->host_visible_lock);
+	if (undo_arena_map) {
+		virtio_gpu_cmd_unmap(vgdev, bo);
+		virtio_gpu_notify(vgdev);
+	}
 	wake_up_all(&vgdev->resp_wq);
 }
 

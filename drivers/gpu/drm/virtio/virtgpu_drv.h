@@ -113,6 +113,8 @@ struct virtio_gpu_object_vram {
 	/* Gunyah: memparcel handle the guest must accept to map this blob (0 = n/a). */
 	uint32_t gunyah_handle;
 	bool gunyah_accepted;
+	/* Host-dictated byte offset within the boot-time pre-shared arena. */
+	uint64_t arena_offset;
 	struct drm_mm_node vram_node;
 };
 
@@ -259,6 +261,7 @@ struct virtio_gpu_device {
 	bool has_resource_assign_uuid;
 	bool has_resource_blob;
 	bool has_host_visible;
+	bool has_host_visible_arena;
 	bool has_context_init;
 	struct virtio_shm_region host_visible_region;
 	struct drm_mm host_visible_mm;

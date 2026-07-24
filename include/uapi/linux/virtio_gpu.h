@@ -451,6 +451,8 @@ struct virtio_gpu_resp_map_info {
 	 * must accept to map the host-visible blob itself; 0 when not applicable.
 	 */
 	__u32 gunyah_handle;
+	/* Present for an arena-sentinel request: byte offset in the pre-shared arena. */
+	__le64 arena_offset;
 };
 
 /* VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB */

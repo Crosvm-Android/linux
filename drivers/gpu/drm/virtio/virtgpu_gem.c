@@ -139,6 +139,20 @@ void virtio_gpu_gem_object_close(struct drm_gem_object *obj,
 	if (!vgdev->has_virgl_3d)
 		return;
 
+	/*
+	 * Arena mode: the host returns a blob's arena range to its allocator
+	 * when the resource detaches from its context.  Detaching here (handle
+	 * close) races our still-reserved host_visible_mm node — the object
+	 * outlives the handle (zink BO cache, in-flight fences), so the host
+	 * can hand the range to a new blob whose map then collides with the
+	 * live node ("Arena offset ... conflicts with a live blob").  Skip the
+	 * eager detach; the final unref (virtio_gpu_vram_free, queued after
+	 * unmap on the same ctrlq) detaches host-side in the correct order.
+	 */
+	if (vgdev->has_host_visible_arena &&
+	    virtio_gpu_is_vram(gem_to_virtio_gpu_obj(obj)))
+		return;
+
 	objs = virtio_gpu_array_alloc(1);
 	if (!objs)
 		return;
