@@ -155,6 +155,7 @@ struct virtio_gpu_fence {
 	uint32_t ring_idx;
 	uint64_t fence_id;
 	bool emit_fence_info;
+	bool display_source_release;
 	struct virtio_gpu_fence_event *e;
 	struct virtio_gpu_fence_driver *drv;
 	struct list_head node;
@@ -263,6 +264,8 @@ struct virtio_gpu_device {
 	bool has_host_visible;
 	bool has_host_visible_arena;
 	bool has_context_init;
+	bool has_display_source_release;
+	u64 display_fence_context;
 	struct virtio_shm_region host_visible_region;
 	struct drm_mm host_visible_mm;
 	/* Gunyah: permanent guard so no blob is shared at the BAR base gpa,
@@ -328,7 +331,8 @@ void virtio_gpu_array_add_obj(struct virtio_gpu_object_array *objs,
 int virtio_gpu_array_lock_resv(struct virtio_gpu_object_array *objs);
 void virtio_gpu_array_unlock_resv(struct virtio_gpu_object_array *objs);
 void virtio_gpu_array_add_fence(struct virtio_gpu_object_array *objs,
-				struct dma_fence *fence);
+				struct dma_fence *fence,
+				enum dma_resv_usage usage);
 void virtio_gpu_array_put_free(struct virtio_gpu_object_array *objs);
 void virtio_gpu_array_put_free_delayed(struct virtio_gpu_device *vgdev,
 				       struct virtio_gpu_object_array *objs);

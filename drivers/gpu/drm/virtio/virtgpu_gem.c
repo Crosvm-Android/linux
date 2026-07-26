@@ -263,13 +263,13 @@ void virtio_gpu_array_unlock_resv(struct virtio_gpu_object_array *objs)
 }
 
 void virtio_gpu_array_add_fence(struct virtio_gpu_object_array *objs,
-				struct dma_fence *fence)
+				struct dma_fence *fence,
+				enum dma_resv_usage usage)
 {
 	int i;
 
 	for (i = 0; i < objs->nents; i++)
-		dma_resv_add_fence(objs->objs[i]->resv, fence,
-				   DMA_RESV_USAGE_WRITE);
+		dma_resv_add_fence(objs->objs[i]->resv, fence, usage);
 }
 
 void virtio_gpu_array_put_free(struct virtio_gpu_object_array *objs)

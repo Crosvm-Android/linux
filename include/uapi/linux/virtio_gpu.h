@@ -65,6 +65,13 @@
  */
 #define VIRTIO_GPU_F_CONTEXT_INIT        4
 
+/*
+ * Fenced scanout RESOURCE_FLUSH commands release host display reads on a
+ * dedicated ring. This experimental capability is not upstreamed.
+ */
+#define VIRTIO_GPU_F_DISPLAY_SOURCE_RELEASE 7
+#define VIRTIO_GPU_DISPLAY_SOURCE_RELEASE_RING_IDX 63
+
 enum virtio_gpu_ctrl_type {
 	VIRTIO_GPU_UNDEFINED = 0,
 

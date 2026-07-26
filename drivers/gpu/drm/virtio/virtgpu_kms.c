@@ -150,6 +150,7 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 	virtio_gpu_init_vq(&vgdev->cursorq, virtio_gpu_dequeue_cursor_func);
 
 	vgdev->fence_drv.context = dma_fence_context_alloc(1);
+	vgdev->display_fence_context = dma_fence_context_alloc(MAX_RINGS);
 	spin_lock_init(&vgdev->fence_drv.lock);
 	INIT_LIST_HEAD(&vgdev->fence_drv.fences);
 	INIT_LIST_HEAD(&vgdev->cap_cache);
@@ -240,6 +241,10 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_CONTEXT_INIT))
 		vgdev->has_context_init = true;
 
+	if (virtio_has_feature(vgdev->vdev,
+			       VIRTIO_GPU_F_DISPLAY_SOURCE_RELEASE))
+		vgdev->has_display_source_release = true;
+
 	DRM_INFO("features: %cvirgl %cedid %cresource_blob %chost_visible",
 		 vgdev->has_virgl_3d    ? '+' : '-',
 		 vgdev->has_edid        ? '+' : '-',
@@ -248,6 +253,8 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 
 	DRM_INFO("features: %ccontext_init\n",
 		 vgdev->has_context_init ? '+' : '-');
+	DRM_INFO("features: %cdisplay_source_release\n",
+		 vgdev->has_display_source_release ? '+' : '-');
 
 	ret = virtio_find_vqs(vgdev->vdev, 2, vqs, vqs_info, NULL);
 	if (ret) {

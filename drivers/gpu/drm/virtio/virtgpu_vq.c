@@ -258,8 +258,15 @@ void virtio_gpu_dequeue_ctrl_func(struct work_struct *work)
 				DRM_DEBUG("response 0x%x\n", le32_to_cpu(resp->type));
 		}
 		if (resp->flags & cpu_to_le32(VIRTIO_GPU_FLAG_FENCE)) {
+			struct virtio_gpu_ctrl_hdr *cmd =
+				virtio_gpu_vbuf_ctrl_hdr(entry);
+
 			fence_id = le64_to_cpu(resp->fence_id);
 			virtio_gpu_fence_event_process(vgdev, fence_id);
+			if (cmd->type == cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_FLUSH) &&
+			    cmd->ring_idx ==
+				    VIRTIO_GPU_DISPLAY_SOURCE_RELEASE_RING_IDX)
+				DRM_INFO_ONCE("display source-release fence completed\n");
 		}
 		if (entry->resp_cb)
 			entry->resp_cb(vgdev, entry);
@@ -404,10 +411,13 @@ again:
 	 * finally set the fence id
 	 */
 	if (fence) {
+		enum dma_resv_usage usage = fence->display_source_release ?
+			DMA_RESV_USAGE_READ : DMA_RESV_USAGE_WRITE;
+
 		virtio_gpu_fence_emit(vgdev, virtio_gpu_vbuf_ctrl_hdr(vbuf),
 				      fence);
 		if (vbuf->objs) {
-			virtio_gpu_array_add_fence(vbuf->objs, &fence->f);
+			virtio_gpu_array_add_fence(vbuf->objs, &fence->f, usage);
 			virtio_gpu_array_unlock_resv(vbuf->objs);
 		}
 	}
